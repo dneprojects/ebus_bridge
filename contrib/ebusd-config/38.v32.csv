@@ -92,7 +92,8 @@ r,,,CirPump,d.13 circulation pump,,,b509,0d7b00,value,,UCH,0=off;1=on,,
 r,,,BoilerType,boiler type,,,b509,0d5e00,value,,UCH,,,
 r,,,DSN,device specific number,,,b509,0d9a00,value,,UIN,,,
 r,,,EbusVoltage,eBUS source feedback,,,b509,0d7f00,value,,UCH,0=off;1=on,,
-# b510 SetMode: der Regler (Master 0x10) SCHREIBT dem eloBlock seinen Modus;
-# passiv mitgehoert. Im Leerlauf 000000ffffff010000; beim Heizen aendern sich die
-# 9 Bytes. Roh als HEX -- Feldbedeutung erst am echten Lauf verifizieren.
-uw,elo,,SetModeRaw,eloBlock set mode raw passive,,,b510,,value,m,HEX:9,,,
+# b510 SetMode (Regler-Steuerbefehl, Master 0x10 -> eloBlock): passiver CSV-Mitschnitt
+# als `uw` laedt in dieser ebusd-Version NICHT (find = element not found). Kein
+# Beinbruch: der SQLite-Telegramm-Log faengt b510 ohnehin vollstaendig; daraus
+# dekodieren wir die Felder beim echten Heizlauf. Zeile daher deaktiviert.
+#uw,elo,,SetModeRaw,eloBlock set mode raw passive,,,b510,,value,m,HEX:9,,,
