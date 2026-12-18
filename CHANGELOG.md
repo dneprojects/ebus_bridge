@@ -5,6 +5,10 @@
 - Fix: circuit devices now link to the bridge device via `via_device_id` (resolved registry id) instead of the deprecated `via_device` identifier tuple.
 - Fix: never-polled messages with a `lastup: 0` entry (as opposed to no entry at all) were wrongly treated as already read and never got their initial forced read.
 - Fix: passively-monitored multi-field commands (e.g. `SetMode`) are now excluded from forced reads; ebusd cannot answer an active read for them, which was logging `ERR: end of input reached` every cycle.
+- Never-read messages (`lastup: 0`) are read only by the initial-read path with its retry limit, no longer endlessly by the stale top-up; readable registers that are also writable (`r;w`) now get their initial read too.
+- Passive commands are also kept out of the stale top-up.
+- Initial reads use the free top-up slots when nothing is stale, so a fresh setup still fills quickly.
+- Requires Home Assistant 2026.8 or newer (`via_device_id`).
 
 ## 1.6.12
 - Catch-up reads now run a few in parallel and use more of each cycle, so entities fill several times faster after a reload.

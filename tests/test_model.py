@@ -296,3 +296,57 @@ def test_writable_control_only_for_number_select_switch():
     assert model.writable_control(_wc_fd(writable=True, values={"0": "off"})) is True
     # read-only -> nie Schreib-Control
     assert model.writable_control(_wc_fd(writable=False, numeric=True)) is False
+
+
+def _msg_fd(message, **kw):
+    return _wc_fd(message=message, label=message, **kw)
+
+
+_NO_SKIP = lambda key: False
+
+
+def test_stale_ignores_never_read_and_uses_ebusd_clock():
+    ages = {("c", "old"): 1000, ("c", "fresh"): 5000, ("c", "never"): 0}
+    # Bezug ist der jüngste lastup (5000), nicht die HA-Uhr; lastup 0 nie "stale"
+    assert model.stale_keys(ages, 1800, _NO_SKIP) == [("c", "old")]
+
+
+def test_stale_all_never_read_is_empty():
+    assert model.stale_keys({("c", "a"): 0, ("c", "b"): 0}, 1800, _NO_SKIP) == []
+
+
+def test_stale_oldest_first_and_skip():
+    ages = {("c", "a"): 2000, ("c", "b"): 1000, ("c", "p"): 500, ("c", "x"): 9000}
+    skip = lambda key: key == ("c", "p")
+    assert model.stale_keys(ages, 1800, skip) == [("c", "b"), ("c", "a")]
+
+
+def test_unread_lastup_zero_and_missing():
+    fields = [_msg_fd("zero"), _msg_fd("missing"), _msg_fd("read")]
+    ages = {("c", "zero"): 0, ("c", "read"): 4000}
+    assert model.unread_keys(fields, ages, _NO_SKIP) == [("c", "zero"), ("c", "missing")]
+
+
+def test_unread_rw_register_with_lastup_zero_is_read():
+    # r;w-Register (z. B. StorageTempDesiredStop) hat einen Lese-Eintrag -> lesen
+    fields = [_msg_fd("rw", writable=True)]
+    assert model.unread_keys(fields, {("c", "rw"): 0}, _NO_SKIP) == [("c", "rw")]
+
+
+def test_unread_skips_write_only_and_passive():
+    fields = [_msg_fd("wonly", writable=True), _msg_fd("SetMode", passive=True),
+              _msg_fd("SetMode", field="hc1", passive=True)]
+    ages = {("c", "SetMode"): 0}
+    assert model.unread_keys(fields, ages, _NO_SKIP) == []
+
+
+def test_unread_dedups_multi_field_and_honours_skip():
+    fields = [_msg_fd("Status", field="a"), _msg_fd("Status", field="b"), _msg_fd("done")]
+    ages = {("c", "Status"): 0, ("c", "done"): 0}
+    skip = lambda key: key == ("c", "done")
+    assert model.unread_keys(fields, ages, skip) == [("c", "Status")]
+
+
+def test_passive_keys():
+    fields = [_msg_fd("SetMode", passive=True), _msg_fd("Other")]
+    assert model.passive_keys(fields) == {("c", "SetMode")}

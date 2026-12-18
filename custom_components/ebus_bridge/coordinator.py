@@ -17,6 +17,9 @@ from .model import (
     parse_decode_errors,
     parse_global,
     parse_values,
+    passive_keys,
+    stale_keys,
+    unread_keys,
 )
 
 _LOGGER = logging.getLogger(__name__)
@@ -176,20 +179,19 @@ class EbusdCoordinator(DataUpdateCoordinator[dict[tuple[str, str, str], Any]]):
 
         Bezugspunkt ist ebusds eigene Uhr (jüngster Zeitstempel der Antwort),
         damit eine Zeitabweichung zwischen HA und ebusd nichts verfälscht.
+
+        Nur Nachrichten, die schon einmal gelesen wurden (`lastup > 0`). Nie
+        gelesene gehören `_unread` mit seiner Versuchsgrenze -- sonst würde ein
+        Register, das nie antwortet, hier endlos jeden Zyklus erneut gelesen.
+        Passiv mitgehörte Kommandos (z. B. SetMode) kann ebusd nicht aktiv
+        lesen ("ERR: end of input reached") -> nie.
         """
-        if not self._ages:
-            return []
-        now = max(self._ages.values())
         limit = max(3 * self._max_age, _SELF_MAINTAINED_S)
-        stale = [
-            (key, lastup)
-            for key, lastup in self._ages.items()
-            if now - lastup > limit
-            and self.included_key(key)
-            and key not in self._dead
-        ]
-        stale.sort(key=lambda item: item[1])  # älteste zuerst
-        return [key for key, _ in stale]
+        passive = passive_keys(self.fields)
+        return stale_keys(
+            self._ages, limit,
+            lambda key: key in self._dead or key in passive or not self.included_key(key),
+        )
 
     def included_key(self, key: tuple[str, str]) -> bool:
         """Wie `included`, aber auf (Kreis, Nachricht) statt auf ein Feld."""
@@ -276,26 +278,22 @@ class EbusdCoordinator(DataUpdateCoordinator[dict[tuple[str, str, str], Any]]):
         fehlender Eintrag -- ebusd liefert für frisch gescannte Nachrichten
         einen Eintrag mit `lastup: 0`, der sonst fälschlich als bereits bekannt
         durchgehen und die Erstlesung dauerhaft verhindern würde.
+
+        Einen `lastup`-Eintrag gibt es nur für Lese-Nachrichten -> mit Eintrag
+        auch lesen, wenn das Register zusätzlich schreibbar ist (`r;w`). Ohne
+        Eintrag ist eine schreibbare Nachricht womöglich reine Schreibnachricht
+        -> dann nicht. Passiv mitgehörte Kommandos (SetMode) nie: ebusd kann
+        sie nicht aktiv lesen ("ERR: end of input reached").
         """
         if not self._ages:  # ohne lastup ist die Frische-Logik ohnehin aus
             return []
         valued = {(c, m) for (c, m, _f), v in (self.data or {}).items() if v is not None}
-        out: list[tuple[str, str]] = []
-        seen: set[tuple[str, str]] = set()
-        for desc in self.fields:
-            key = (desc.circuit, desc.message)
-            # Reine Schreibnachrichten nie erzwungen lesen; ebusd kann sie nicht
-            # per aktivem Read beantworten (bei passiv mitgehörten Kommandos wie
-            # SetMode führt der Versuch sogar zu "ERR: end of input reached").
-            if key in seen or desc.writable or desc.passive:
-                continue
-            if (self._ages.get(key, 0) <= 0 and key not in valued
-                    and key not in self._dead and key not in self._fast
-                    and self.included_key(key)
-                    and self._unread_tries.get(key, 0) < _UNREAD_MAX_TRIES):
-                seen.add(key)
-                out.append(key)
-        return out
+        return unread_keys(
+            self.fields, self._ages,
+            lambda key: (key in valued or key in self._dead or key in self._fast
+                         or not self.included_key(key)
+                         or self._unread_tries.get(key, 0) >= _UNREAD_MAX_TRIES),
+        )
 
     async def _async_update_data(self) -> dict[tuple[str, str, str], Any]:
         await self._maybe_refresh_definitions()
@@ -306,14 +304,17 @@ class EbusdCoordinator(DataUpdateCoordinator[dict[tuple[str, str, str], Any]]):
         # Erstwerte VOR dem Stale-Top-up: kleine garantierte Quote, damit das
         # Auffuellen nie verhungert, wenn _stale den Zyklus fuellt. Klein gehalten,
         # damit die blockierenden Erst-Reads (v. a. Timeouts) den Bus nicht bremsen.
+        # Ist nichts verharzt, darf das Erstlesen die freien Top-up-Plätze nutzen
+        # (frische Installation: alles `lastup: 0`, nichts davon ist "stale").
+        stale = self._stale()
         unread = self._unread()
         if unread:
-            take = min(_UNREAD_PER_CYCLE, len(unread))
+            quota = _UNREAD_PER_CYCLE if stale else max(_UNREAD_PER_CYCLE, _TOPUP_MIN)
+            take = min(quota, len(unread))
             for key in unread[:take]:
                 self._unread_tries[key] = self._unread_tries.get(key, 0) + 1
             targets += unread[:take]
             _LOGGER.debug("%d ungelesene Nachricht(en), stosse %d an", len(unread), take)
-        stale = self._stale()
         if stale:
             take = min(_TOPUP_MAX, max(_TOPUP_MIN, len(stale) // _TOPUP_PER_BACKLOG))
             self._cursor %= len(stale)
