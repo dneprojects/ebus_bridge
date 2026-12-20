@@ -35,7 +35,10 @@ definitions); this integration is the HA layer on top.
   (DHW one-time charge) when `HwcSFMode` provides it.
 - **water_heater** – DHW as a proper water-heater tile (curated Vaillant overlay:
   current `HwcStorageTemp`, target `HwcTempDesired`, mode `HwcOpMode`) — appears only
-  when those registers exist.
+  when those registers exist. VRC 470/450/430/392 controllers are covered too (mode on
+  the VRC 470 shown only), and the geoTHERM hot water circuit (`OperatingMode`,
+  setpoint `StorageTempDesiredStart` shown only, cylinder temperature `HwcTemp` from the
+  heat pump).
 - **climate** – one thermostat per active heating zone (curated Vaillant overlay:
   current `Z<n>RoomTemp`, target = comfort `Z<n>DayTemp`, `Z<n>OpMode` → hvac/preset
   off/auto/day/night).
@@ -125,7 +128,9 @@ die eigentliche eBUS-Dekodierung; diese Integration ist die HA-Schicht darüber.
   **„Warmwasser-Boost"** (WW-Einmalladung), wenn `HwcSFMode` ihn anbietet.
 - **water_heater** – Warmwasser als echte water-heater-Kachel (kuratierter Vaillant-
   Overlay: Ist `HwcStorageTemp`, Soll `HwcTempDesired`, Modus `HwcOpMode`) – erscheint
-  nur, wenn diese Register existieren.
+  nur, wenn diese Register existieren. Auch für VRC 470/450/430/392 (Modus am VRC 470 nur
+  Anzeige) und den geoTHERM-Warmwasserkreis (`OperatingMode`, Soll
+  `StorageTempDesiredStart` nur Anzeige, Speichertemperatur `HwcTemp` der Wärmepumpe).
 - **climate** – ein Thermostat je aktiver Heizzone (kuratierter Vaillant-Overlay:
   Ist `Z<n>RoomTemp`, Soll = Komfort `Z<n>DayTemp`, `Z<n>OpMode` → hvac/preset
   off/auto/day/night).

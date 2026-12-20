@@ -9,6 +9,7 @@
 - Passive commands are also kept out of the stale top-up.
 - Initial reads use the free top-up slots when nothing is stale, so a fresh setup still fills quickly.
 - Requires Home Assistant 2026.8 or newer (`via_device_id`).
+- Hot water tile also for geoTHERM heat pumps (mode, setpoint shown only, cylinder temperature from the heat pump) and VRC 470/450/430/392 controllers (#2).
 
 ## 1.6.12
 - Catch-up reads now run a few in parallel and use more of each cycle, so entities fill several times faster after a reload.

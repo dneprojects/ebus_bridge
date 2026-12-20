@@ -350,3 +350,68 @@ def test_unread_dedups_multi_field_and_honours_skip():
 def test_passive_keys():
     fields = [_msg_fd("SetMode", passive=True), _msg_fd("Other")]
     assert model.passive_keys(fields) == {("c", "SetMode")}
+
+
+_HWC_MODES = {"0": "disabled", "1": "on", "2": "off", "3": "auto"}
+
+
+def _geotherm_fields():
+    return [
+        _msg_fd("OperatingMode", circuit="hwc", values=_HWC_MODES, writable=True),
+        _msg_fd("StorageTempDesiredStart", circuit="hwc", numeric=True, writable=True),
+        _msg_fd("StorageTempDesiredStop", circuit="hwc", numeric=True, writable=True),
+        _msg_fd("HwcTemp", circuit="ehp", field="temp", numeric=True),
+        _msg_fd("HwcTemp", circuit="ehp", field="sensor", values={"0": "ok"}),
+    ]
+
+
+def test_water_heater_sensocomfort():
+    fields = [
+        _msg_fd("HwcTempDesired", circuit="ctlv3", numeric=True, writable=True),
+        _msg_fd("HwcStorageTemp", circuit="ctlv3", numeric=True),
+        _msg_fd("HwcOpMode", circuit="ctlv3", values={"0": "off", "1": "auto"}, writable=True),
+    ]
+    (spec,) = model.water_heater_specs(fields)
+    assert (spec.circuit, spec.target.message, spec.current.message) == (
+        "ctlv3", "HwcTempDesired", "HwcStorageTemp")
+    assert spec.opmode.message == "HwcOpMode" and spec.target_settable
+
+
+def test_water_heater_vrc470_names():
+    fields = [
+        _msg_fd("HwcTempDesired", circuit="470", numeric=True, writable=True),
+        _msg_fd("DisplayedHwcStorageTemp", circuit="470", numeric=True),
+        _msg_fd("HwcOPMode", circuit="470", values={"0": "off", "2": "auto"}),
+    ]
+    (spec,) = model.water_heater_specs(fields)
+    assert spec.current.message == "DisplayedHwcStorageTemp"
+    assert spec.opmode.message == "HwcOPMode" and not spec.opmode.writable
+
+
+def test_water_heater_needs_writable_controller_setpoint():
+    fields = [_msg_fd("HwcTempDesired", circuit="x", numeric=True)]
+    assert model.water_heater_specs(fields) == []
+
+
+def test_water_heater_geotherm_reads_cylinder_on_heat_pump():
+    (spec,) = model.water_heater_specs(_geotherm_fields())
+    assert spec.circuit == "hwc" and not spec.target_settable
+    assert spec.target.message == "StorageTempDesiredStart"
+    assert spec.opmode.message == "OperatingMode"
+    assert (spec.current.circuit, spec.current.field) == ("ehp", "temp")
+
+
+def test_water_heater_geotherm_without_heat_pump_or_mode():
+    fields = [f for f in _geotherm_fields() if f.circuit == "hwc"]
+    (spec,) = model.water_heater_specs(fields)
+    assert spec.current is None
+    no_mode = [f for f in fields if f.message != "OperatingMode"]
+    assert model.water_heater_specs(no_mode) == []
+
+
+def test_water_heater_ignores_single_field_hwctemp_elsewhere():
+    # eloBlock-HwcTemp (ein Feld "value") ist kein Speicherfühler
+    fields = [f for f in _geotherm_fields() if f.circuit == "hwc"]
+    fields.append(_msg_fd("HwcTemp", circuit="elo", numeric=True))
+    (spec,) = model.water_heater_specs(fields)
+    assert spec.current is None

@@ -1,8 +1,8 @@
 """Water-heater-Plattform: Warmwasser (Hwc) als echte HA-water_heater-Entity.
 
-Kuratierter Vaillant-Overlay: erkennt die sensoCOMFORT-WW-Register
-(`HwcTempDesired` / `HwcStorageTemp` / `HwcOpMode`) und bildet daraus ein
-water_heater ab. Fehlen die Nachrichten (Nicht-Vaillant), entsteht kein Gerät.
+Kuratierter Vaillant-Overlay: erkennt die WW-Register der Regler (sensoCOMFORT,
+VRC 700/470/430 …) und des geoTHERM-WW-Kreises (`model.water_heater_specs`) und
+bildet daraus ein water_heater ab. Fehlen sie (Nicht-Vaillant), entsteht keins.
 Die rohen Einzel-Entitäten bleiben zusätzlich bestehen.
 """
 from __future__ import annotations
@@ -24,38 +24,17 @@ from .client import EbusdError
 from .const import DOMAIN
 from .coordinator import EbusdCoordinator
 from .entity import build_device_info
-from .model import FieldDesc
-
-_TARGET = "HwcTempDesired"
-_CURRENT = "HwcStorageTemp"
-_OPMODE = "HwcOpMode"
-
-
-def _find(fields: list[FieldDesc], circuit: str, message: str) -> FieldDesc | None:
-    for d in fields:
-        if d.circuit == circuit and d.message == message:
-            return d
-    return None
+from .model import FieldDesc, WaterHeaterSpec, water_heater_specs
 
 
 async def async_setup_entry(
     hass: HomeAssistant, entry: ConfigEntry, async_add_entities: AddEntitiesCallback
 ) -> None:
     coordinator: EbusdCoordinator = hass.data[DOMAIN][entry.entry_id]
-    entities = []
-    for circuit in {d.circuit for d in coordinator.fields}:
-        target = _find(coordinator.fields, circuit, _TARGET)
-        if target is None or not target.writable:
-            continue  # ohne schreibbaren Sollwert kein sinnvolles water_heater
-        entities.append(
-            EbusdWaterHeater(
-                coordinator,
-                circuit,
-                target,
-                _find(coordinator.fields, circuit, _CURRENT),
-                _find(coordinator.fields, circuit, _OPMODE),
-            )
-        )
+    entities = [
+        EbusdWaterHeater(coordinator, spec)
+        for spec in water_heater_specs(coordinator.fields)
+    ]
     async_add_entities(entities)
 
 
@@ -66,27 +45,23 @@ class EbusdWaterHeater(CoordinatorEntity[EbusdCoordinator], WaterHeaterEntity):
     _attr_min_temp = 35
     _attr_max_temp = 70
 
-    def __init__(
-        self,
-        coordinator: EbusdCoordinator,
-        circuit: str,
-        target: FieldDesc,
-        current: FieldDesc | None,
-        opmode: FieldDesc | None,
-    ) -> None:
+    def __init__(self, coordinator: EbusdCoordinator, spec: WaterHeaterSpec) -> None:
         super().__init__(coordinator)
-        self._circuit = circuit
-        self._target = target
-        self._current = current
-        self._opmode = opmode
-        self._attr_unique_id = f"{DOMAIN}_{circuit}_water_heater".lower()
-        self._attr_device_info = build_device_info(coordinator, circuit)
-        if target.step is not None:
-            self._attr_target_temperature_step = target.step
-        feature = WaterHeaterEntityFeature.TARGET_TEMPERATURE
-        if opmode and opmode.values:
-            self._attr_operation_list = list(dict.fromkeys(opmode.values.values()))
-            feature |= WaterHeaterEntityFeature.OPERATION_MODE
+        self._circuit = spec.circuit
+        self._target = spec.target
+        self._current = spec.current
+        self._opmode = spec.opmode
+        self._attr_unique_id = f"{DOMAIN}_{spec.circuit}_water_heater".lower()
+        self._attr_device_info = build_device_info(coordinator, spec.circuit)
+        feature = WaterHeaterEntityFeature(0)
+        if spec.target_settable:
+            feature |= WaterHeaterEntityFeature.TARGET_TEMPERATURE
+            if spec.target.step is not None:
+                self._attr_target_temperature_step = spec.target.step
+        if spec.opmode and spec.opmode.values:
+            self._attr_operation_list = list(dict.fromkeys(spec.opmode.values.values()))
+            if spec.opmode.writable:
+                feature |= WaterHeaterEntityFeature.OPERATION_MODE
         self._attr_supported_features = feature
 
     def _val(self, desc: FieldDesc | None) -> Any:
@@ -117,13 +92,13 @@ class EbusdWaterHeater(CoordinatorEntity[EbusdCoordinator], WaterHeaterEntity):
 
     async def async_set_temperature(self, **kwargs: Any) -> None:
         temp = kwargs.get("temperature")
-        if temp is None:
+        if temp is None or not self.supported_features & WaterHeaterEntityFeature.TARGET_TEMPERATURE:
             return
         out: object = int(temp) if float(temp).is_integer() else temp
         await self._write(self._target, out)
 
     async def async_set_operation_mode(self, operation_mode: str) -> None:
-        if self._opmode:
+        if self._opmode and self._opmode.writable:
             await self._write(self._opmode, operation_mode)
 
     async def _write(self, desc: FieldDesc, value: object) -> None:

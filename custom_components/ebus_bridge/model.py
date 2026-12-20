@@ -254,6 +254,69 @@ def unread_keys(
     return out
 
 
+class WaterHeaterSpec(NamedTuple):
+    circuit: str
+    target: FieldDesc
+    current: FieldDesc | None
+    opmode: FieldDesc | None
+    target_settable: bool
+
+
+# Vaillant-WW-Registersätze: (Sollwert, Ist-Kandidaten, Betriebsart-Kandidaten,
+# Sollwert über das water_heater stellbar)
+_HWC_SETS: tuple[tuple[str, tuple[str, ...], tuple[str, ...], bool], ...] = (
+    # sensoCOMFORT / VRC 700 (b524) und VRC 470/450/430/392 (b509)
+    ("HwcTempDesired", ("HwcStorageTemp", "DisplayedHwcStorageTemp"), ("HwcOpMode", "HwcOPMode"), True),
+    # geoTHERM-WW-Kreis: Einschalttemperatur = gemeldeter Sollwert; Schreiben braucht
+    # Installateur-Ebene und muss unter der Stopp-Temperatur bleiben -> nur Anzeige
+    ("StorageTempDesiredStart", (), ("OperatingMode",), False),
+)
+# geoTHERM: Speicherfühler hängt an der Wärmepumpe (Nachricht mit temp+sensor)
+_REMOTE_CURRENT = "HwcTemp"
+
+
+def _pick(descs: list[FieldDesc]) -> FieldDesc:
+    return next((d for d in descs if d.field == "temp"), descs[0])
+
+
+def water_heater_specs(fields: list[FieldDesc]) -> list[WaterHeaterSpec]:
+    """Ein water_heater je Kreis, der einen bekannten Vaillant-WW-Registersatz hat."""
+    by_msg: dict[tuple[str, str], list[FieldDesc]] = {}
+    for desc in fields:
+        if not desc.passive:
+            by_msg.setdefault((desc.circuit, desc.message), []).append(desc)
+
+    def find(circuit: str, names: tuple[str, ...]) -> FieldDesc | None:
+        for name in names:
+            descs = by_msg.get((circuit, name))
+            if descs:
+                return _pick(descs)
+        return None
+
+    remote = [
+        _pick(descs) for (circuit, name), descs in by_msg.items()
+        if name == _REMOTE_CURRENT and any(d.field == "temp" for d in descs)
+    ]
+    out: list[WaterHeaterSpec] = []
+    for circuit in sorted({c for c, _ in by_msg}):
+        for target_name, currents, modes, settable in _HWC_SETS:
+            target = find(circuit, (target_name,))
+            if target is None:
+                continue
+            opmode = find(circuit, modes)
+            if settable and not target.writable:
+                continue  # ohne schreibbaren Sollwert kein sinnvolles water_heater
+            if not settable and opmode is None:
+                continue  # Sollwert allein ist zu unspezifisch
+            current = find(circuit, currents)
+            if current is None and not settable:
+                others = [d for d in remote if d.circuit != circuit]
+                current = others[0] if len(others) == 1 else None
+            out.append(WaterHeaterSpec(circuit, target, current, opmode, settable))
+            break
+    return out
+
+
 def _extract_ident(fields: dict) -> dict[str, str]:
     def _val(target: str):
         for fkey, fval in fields.items():
