@@ -35,7 +35,7 @@ class EbusdClient:
             ) as resp:
                 resp.raise_for_status()
                 return await resp.json(content_type=None)
-        except (aiohttp.ClientError, asyncio.TimeoutError, ValueError) as err:
+        except (TimeoutError, aiohttp.ClientError, ValueError) as err:
             raise EbusdError(f"HTTP {url}: {err}") from err
 
     async def get_definitions(
@@ -71,7 +71,7 @@ class EbusdClient:
             reader, writer = await asyncio.wait_for(
                 asyncio.open_connection(self._host, self._port), timeout=10
             )
-        except (OSError, asyncio.TimeoutError) as err:
+        except (TimeoutError, OSError) as err:
             raise EbusdError(f"TCP connect {self._host}:{self._port}: {err}") from err
         try:
             writer.write((cmd + "\n").encode())
@@ -86,13 +86,13 @@ class EbusdClient:
                     break
                 lines.append(line)
             return lines
-        except (OSError, asyncio.TimeoutError) as err:
+        except (TimeoutError, OSError) as err:
             raise EbusdError(f"TCP command {cmd!r}: {err}") from err
         finally:
             writer.close()
             try:
                 await asyncio.wait_for(writer.wait_closed(), timeout=5)
-            except (OSError, asyncio.TimeoutError):
+            except (TimeoutError, OSError):
                 pass
 
     async def write(self, circuit: str, message: str, value: object) -> None:
