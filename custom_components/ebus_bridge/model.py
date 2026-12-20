@@ -9,6 +9,7 @@ Read-/Write-Nachricht: gleicher `name`, Write-Key hat "-w"-Suffix.
 """
 from __future__ import annotations
 
+from collections.abc import Callable
 from typing import Any, NamedTuple
 
 # Pseudo-Kreise, die keine echten Geräte sind
@@ -201,6 +202,56 @@ def parse_ages(data: dict[str, Any]) -> dict[tuple[str, str], int]:
         if name and isinstance(lastup, int):
             ages[(circuit, name)] = lastup
     return ages
+
+
+def passive_keys(fields: list[FieldDesc]) -> set[tuple[str, str]]:
+    """(Kreis, Nachricht) aller nur passiv mitgehörten Kommandos (z. B. SetMode)."""
+    return {(d.circuit, d.message) for d in fields if d.passive}
+
+
+def stale_keys(
+    ages: dict[tuple[str, str], int],
+    limit: int,
+    skip: Callable[[tuple[str, str]], bool],
+) -> list[tuple[str, str]]:
+    """Schon gelesene Nachrichten mit `lastup` älter als `limit`, älteste zuerst.
+
+    Bezug ist ebusds eigene Uhr (jüngster `lastup`). Nie gelesene (`lastup <= 0`)
+    zählen nicht -- die liest `unread_keys` mit Versuchsgrenze.
+    """
+    read = {key: lastup for key, lastup in ages.items() if lastup > 0}
+    if not read:
+        return []
+    now = max(read.values())
+    stale = [(k, t) for k, t in read.items() if now - t > limit and not skip(k)]
+    stale.sort(key=lambda item: item[1])
+    return [key for key, _ in stale]
+
+
+def unread_keys(
+    fields: list[FieldDesc],
+    ages: dict[tuple[str, str], int],
+    skip: Callable[[tuple[str, str]], bool],
+) -> list[tuple[str, str]]:
+    """Lesbare Nachrichten, die ebusd noch nie gelesen hat (`lastup` fehlt oder <= 0).
+
+    Mit `lastup`-Eintrag ist es eine Lese-Nachricht -> auch `r;w`-Register.
+    Ohne Eintrag kann eine schreibbare Nachricht reine Schreibnachricht sein
+    -> nicht. Passive Kommandos nie (aktiver Read: "ERR: end of input reached").
+    """
+    out: list[tuple[str, str]] = []
+    seen: set[tuple[str, str]] = set()
+    for desc in fields:
+        key = (desc.circuit, desc.message)
+        if key in seen or desc.passive:
+            continue
+        seen.add(key)
+        lastup = ages.get(key)
+        if lastup is None and desc.writable:
+            continue
+        if (lastup or 0) <= 0 and not skip(key):
+            out.append(key)
+    return out
 
 
 def _extract_ident(fields: dict) -> dict[str, str]:
