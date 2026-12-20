@@ -9,6 +9,7 @@ Read-/Write-Nachricht: gleicher `name`, Write-Key hat "-w"-Suffix.
 """
 from __future__ import annotations
 
+import re
 from collections.abc import Callable
 from typing import Any, NamedTuple
 
@@ -314,6 +315,72 @@ def water_heater_specs(fields: list[FieldDesc]) -> list[WaterHeaterSpec]:
                 current = others[0] if len(others) == 1 else None
             out.append(WaterHeaterSpec(circuit, target, current, opmode, settable))
             break
+    return out
+
+
+class ClimateSpec(NamedTuple):
+    circuit: str
+    zone: int
+    target: FieldDesc  # schreibbarer Sollwert
+    current: FieldDesc | None
+    opmode: FieldDesc | None  # schreibbar, mit Werte-Tabelle
+    setpoint: FieldDesc | None  # gerade wirksamer Sollwert (Anzeige)
+    off: str | None
+    auto: str | None
+    heat: str | None
+    target_manual_only: bool  # Sollwert gilt nur im manuellen Heizbetrieb
+
+
+# Vaillant-Zonen-Registersätze: (Sollwert, Ist, Betriebsart, wirksamer Sollwert,
+# Werte für aus/auto/heizen (None: nach Label off/auto/day), Sollwert nur manuell)
+_ZONE_SETS: tuple[tuple[str, str, str, str | None, tuple[str, str, str] | None, bool], ...] = (
+    # sensoCOMFORT / VRC 700 (b524)
+    ("Z{n}DayTemp", "Z{n}RoomTemp", "Z{n}OpMode", None, None, False),
+    # VRC 470/450/370: "on" = Tagsollwert dauernd, "night" = Absenkung (Preset),
+    # "summer" = Heizung aus; der Tagsollwert gilt auch im Zeitprogramm
+    ("Hc{n}DayTemp", "DisplayedRoomTemp", "Hc{n}OPMode", "DisplayedHc{n}RoomTempDesired",
+     ("summer", "auto", "on"), False),
+    # VRC 430/392: der Sollwert gilt nur im manuellen Betrieb
+    ("Hc{n}ManualOPRoomTempDesired", "DisplayedRoomTemp", "Hc{n}OPMode",
+     "DisplayedHc{n}RoomTempDesired", ("off", "auto", "manual"), True),
+)
+
+
+def climate_specs(fields: list[FieldDesc]) -> list[ClimateSpec]:
+    """Ein Thermostat je Zone, die einen bekannten Vaillant-Registersatz hat."""
+    by_msg: dict[tuple[str, str], FieldDesc] = {}
+    for desc in fields:
+        if not desc.passive:
+            by_msg.setdefault((desc.circuit, desc.message), desc)
+
+    out: list[ClimateSpec] = []
+    taken: set[tuple[str, int]] = set()
+    for target_t, current_t, mode_t, setpoint_t, roles, manual_only in _ZONE_SETS:
+        rx = re.compile("^" + re.escape(target_t).replace(re.escape("{n}"), r"(\d+)") + "$")
+        for (circuit, message), target in sorted(by_msg.items()):
+            match = rx.match(message)
+            if not match or not target.writable:
+                continue  # ohne schreibbaren Sollwert kein Thermostat
+            n = int(match.group(1))
+            if (circuit, n) in taken:
+                continue
+            op = by_msg.get((circuit, mode_t.format(n=n)))
+            op = op if (op and op.writable and op.values) else None
+            if roles is not None and op is None:
+                continue  # Hc-Sollwerte ohne Betriebsart (z. B. Mischermodul) sind keine Zone
+            labels = list((op.values or {}).values()) if op else []
+            if roles is None:
+                low = {v.lower(): v for v in labels}
+                off, auto = low.get("off"), low.get("auto")
+                rest = [v for v in labels if v.lower() not in ("off", "auto")]
+                heat = low.get("day") or (rest[0] if rest else None)
+            else:
+                off, auto, heat = (r if r in labels else None for r in roles)
+            setpoint = by_msg.get((circuit, setpoint_t.format(n=n))) if setpoint_t else None
+            taken.add((circuit, n))
+            out.append(ClimateSpec(
+                circuit, n, target, by_msg.get((circuit, current_t.format(n=n))), op,
+                setpoint, off, auto, heat, manual_only))
     return out
 
 

@@ -1,5 +1,8 @@
 # Changelog
 
+## 1.6.14
+- Thermostat for the heating circuit of VRC 470/450/370 and VRC 430/392 controllers (room temperature from the controller's own sensor); a VRC 430 takes a new setpoint only while heating manually.
+
 ## 1.6.13
 - Fix: `network.async_get_source_ip` call in config flow used the removed `target` kwarg; renamed to `target_ip` (current HA API).
 - Fix: circuit devices now link to the bridge device via `via_device_id` (resolved registry id) instead of the deprecated `via_device` identifier tuple.

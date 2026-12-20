@@ -41,7 +41,9 @@ definitions); this integration is the HA layer on top.
   heat pump).
 - **climate** – one thermostat per active heating zone (curated Vaillant overlay:
   current `Z<n>RoomTemp`, target = comfort `Z<n>DayTemp`, `Z<n>OpMode` → hvac/preset
-  off/auto/day/night).
+  off/auto/day/night). VRC 470/450/370 and VRC 430/392 get one for their heating
+  circuit (`Hc<n>OPMode`, room temperature of the controller's own sensor, setpoint in
+  effect shown); on a VRC 430 the setpoint applies to manual heating only.
 - **calendar** – Vaillant weekly schedules (`<Prefix>Timer_<Day><Slot>`), one calendar
   per program (Z1/Z2/Z3/Hwc/Cc …). Slot = `htm`–`htm_1`, title = target temperature.
   **Editable** (create/update/delete) **once ebusd exposes a writable per-day message
@@ -133,7 +135,9 @@ die eigentliche eBUS-Dekodierung; diese Integration ist die HA-Schicht darüber.
   `StorageTempDesiredStart` nur Anzeige, Speichertemperatur `HwcTemp` der Wärmepumpe).
 - **climate** – ein Thermostat je aktiver Heizzone (kuratierter Vaillant-Overlay:
   Ist `Z<n>RoomTemp`, Soll = Komfort `Z<n>DayTemp`, `Z<n>OpMode` → hvac/preset
-  off/auto/day/night).
+  off/auto/day/night). VRC 470/450/370 und VRC 430/392 bekommen eins für ihren
+  Heizkreis (`Hc<n>OPMode`, Raumtemperatur vom Fühler im Regler, angezeigt wird der
+  wirksame Sollwert); beim VRC 430 gilt der Sollwert nur im manuellen Betrieb.
 - **calendar** – Vaillant-Wochen-Zeitprogramme (`<Prefix>Timer_<Tag><Slot>`), je
   Wochenprogramm (Z1/Z2/Z3/Hwc/Cc …) ein Kalender. Fenster = `htm`–`htm_1`,
   Titel = Soll-Temperatur. **Bearbeitbar** (Anlegen/Ändern/Löschen), **sobald ebusd

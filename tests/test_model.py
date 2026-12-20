@@ -415,3 +415,55 @@ def test_water_heater_ignores_single_field_hwctemp_elsewhere():
     fields.append(_msg_fd("HwcTemp", circuit="elo", numeric=True))
     (spec,) = model.water_heater_specs(fields)
     assert spec.current is None
+
+
+def _zone_fields(circuit, target, opmode, values, *, extra=()):
+    return [
+        _msg_fd(target, circuit=circuit, numeric=True, writable=True),
+        _msg_fd(opmode, circuit=circuit, values=values, writable=True),
+        *extra,
+    ]
+
+
+def test_climate_sensocomfort_zones_by_label():
+    values = {"0": "off", "1": "auto", "2": "day", "3": "night"}
+    fields = _zone_fields("ctlv3", "Z1DayTemp", "Z1OpMode", values,
+                          extra=[_msg_fd("Z1RoomTemp", circuit="ctlv3", numeric=True)])
+    (spec,) = model.climate_specs(fields)
+    assert (spec.circuit, spec.zone, spec.target.message, spec.current.message) == (
+        "ctlv3", 1, "Z1DayTemp", "Z1RoomTemp")
+    assert (spec.off, spec.auto, spec.heat) == ("off", "auto", "day")
+    assert spec.setpoint is None and not spec.target_manual_only
+
+
+def test_climate_vrc470_heating_circuit():
+    values = {"2": "auto", "3": "on", "4": "night", "5": "summer"}
+    fields = _zone_fields("470", "Hc1DayTemp", "Hc1OPMode", values, extra=[
+        _msg_fd("DisplayedRoomTemp", circuit="470", numeric=True),
+        _msg_fd("DisplayedHc1RoomTempDesired", circuit="470", numeric=True),
+        _msg_fd("Hc2OPMode", circuit="470", values=values),  # zweiter Kreis ohne Sollwert
+    ])
+    (spec,) = model.climate_specs(fields)
+    assert (spec.zone, spec.current.message, spec.setpoint.message) == (
+        1, "DisplayedRoomTemp", "DisplayedHc1RoomTempDesired")
+    assert (spec.off, spec.auto, spec.heat) == ("summer", "auto", "on")
+    assert not spec.target_manual_only
+
+
+def test_climate_vrc430_setpoint_is_manual_only():
+    values = {"0": "off", "1": "manual", "2": "auto"}
+    fields = _zone_fields("430", "Hc1ManualOPRoomTempDesired", "Hc1OPMode", values)
+    (spec,) = model.climate_specs(fields)
+    assert (spec.off, spec.auto, spec.heat) == ("off", "auto", "manual")
+    assert spec.target_manual_only and spec.current is None
+
+
+def test_climate_hc_setpoint_without_mode_is_no_zone():
+    # Mischermodul: Hc2ManualOPRoomTempDesired ohne Betriebsart
+    fields = [_msg_fd("Hc2ManualOPRoomTempDesired", circuit="mc", numeric=True, writable=True)]
+    assert model.climate_specs(fields) == []
+
+
+def test_climate_needs_writable_setpoint():
+    fields = [_msg_fd("Z1DayTemp", circuit="ctlv3", numeric=True)]
+    assert model.climate_specs(fields) == []

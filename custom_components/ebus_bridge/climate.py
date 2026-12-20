@@ -1,14 +1,15 @@
 """Climate-Plattform: Heizkreise (Zonen) als HA-climate-Entities.
 
-Kuratierter Vaillant-Overlay: erkennt die Zonen-Register
-`Z<n>DayTemp` / `Z<n>RoomTemp` / `Z<n>OpMode` und bildet je **aktive** Zone ein
-Thermostat ab: Ziel = Komfort-Sollwert (`Z<n>DayTemp`), Ist = `Z<n>RoomTemp`,
-Modi aus `Z<n>OpMode` (off→OFF, auto→AUTO, sonst HEAT + Preset). Fehlen die
+Kuratierter Vaillant-Overlay: erkennt die Zonen-Register (`model.climate_specs`:
+sensoCOMFORT/VRC 700 `Z<n>DayTemp`/`Z<n>RoomTemp`/`Z<n>OpMode`, VRC 470/430
+`Hc<n>…`) und bildet je **aktive** Zone ein Thermostat ab: Ziel = Sollwert (Anzeige:
+der gerade wirksame, wenn der Regler ihn meldet), Ist = Raumtemperatur, Modi aus
+der Betriebsart (aus→OFF, auto→AUTO, sonst HEAT + Preset). Gilt der Sollwert nur im
+manuellen Betrieb (VRC 430), ist er im Automatikbetrieb nicht stellbar. Fehlen die
 Register (Nicht-Vaillant), entsteht kein Gerät. Rohe Entitäten bleiben zusätzlich.
 """
 from __future__ import annotations
 
-import re
 from typing import Any
 
 from homeassistant.components.climate import (
@@ -19,7 +20,7 @@ from homeassistant.components.climate import (
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import UnitOfTemperature
 from homeassistant.core import HomeAssistant
-from homeassistant.exceptions import HomeAssistantError
+from homeassistant.exceptions import HomeAssistantError, ServiceValidationError
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 from homeassistant.helpers.update_coordinator import CoordinatorEntity
 
@@ -27,35 +28,20 @@ from .client import EbusdError
 from .const import DOMAIN
 from .coordinator import EbusdCoordinator
 from .entity import build_device_info
-from .model import FieldDesc
-
-_ROLE = {"DayTemp": "day", "RoomTemp": "room", "OpMode": "op"}
-_ZONE_RE = re.compile(r"^Z(\d+)(DayTemp|RoomTemp|OpMode)$")
+from .model import ClimateSpec, FieldDesc, climate_specs
 
 
 async def async_setup_entry(
     hass: HomeAssistant, entry: ConfigEntry, async_add_entities: AddEntitiesCallback
 ) -> None:
     coordinator: EbusdCoordinator = hass.data[DOMAIN][entry.entry_id]
-    zones: dict[tuple[str, int], dict[str, FieldDesc]] = {}
-    for d in coordinator.fields:
-        m = _ZONE_RE.match(d.message)
-        if m:
-            zones.setdefault((d.circuit, int(m.group(1))), {})[_ROLE[m.group(2)]] = d
-
-    entities = []
-    for (circuit, n), parts in sorted(zones.items()):
-        day = parts.get("day")
-        if day is None or not day.writable:
-            continue  # ohne schreibbaren Komfort-Sollwert kein Thermostat
+    entities = [
+        EbusdZoneClimate(coordinator, spec)
+        for spec in climate_specs(coordinator.fields)
         # nur aktive Zonen (mit tatsächlichen Daten) anlegen
-        if not any(coordinator.data.get(p.key) is not None for p in parts.values()):
-            continue
-        entities.append(
-            EbusdZoneClimate(
-                coordinator, circuit, n, day, parts.get("room"), parts.get("op")
-            )
-        )
+        if any(coordinator.data.get(p.key) is not None
+               for p in (spec.target, spec.current, spec.opmode) if p is not None)
+    ]
     async_add_entities(entities)
 
 
@@ -66,29 +52,21 @@ class EbusdZoneClimate(CoordinatorEntity[EbusdCoordinator], ClimateEntity):
     _attr_max_temp = 30
     _attr_target_temperature_step = 0.5
 
-    def __init__(
-        self,
-        coordinator: EbusdCoordinator,
-        circuit: str,
-        zone: int,
-        day: FieldDesc,
-        room: FieldDesc | None,
-        opmode: FieldDesc | None,
-    ) -> None:
+    def __init__(self, coordinator: EbusdCoordinator, spec: ClimateSpec) -> None:
         super().__init__(coordinator)
-        self._day = day
-        self._room = room
-        self._op = opmode if (opmode and opmode.writable and opmode.values) else None
-        self._attr_name = f"Heizkreis {zone}"
-        self._attr_unique_id = f"{DOMAIN}_{circuit}_z{zone}_climate".lower()
-        self._attr_device_info = build_device_info(coordinator, circuit)
+        self._spec = spec
+        self._day = spec.target
+        self._room = spec.current
+        self._op = spec.opmode
+        self._attr_name = f"Heizkreis {spec.zone}"
+        self._attr_unique_id = f"{DOMAIN}_{spec.circuit}_z{spec.zone}_climate".lower()
+        self._attr_device_info = build_device_info(coordinator, spec.circuit)
 
         names = list((self._op.values or {}).values()) if self._op else []
-        low = {v.lower(): v for v in names}
-        self._off = low.get("off")
-        self._auto = low.get("auto")
-        self._presets = [v for v in names if v.lower() not in ("off", "auto")]
-        self._heat_default = low.get("day") or (self._presets[0] if self._presets else None)
+        self._off = spec.off
+        self._auto = spec.auto
+        self._presets = [v for v in names if v not in (spec.off, spec.auto)]
+        self._heat_default = spec.heat
 
         modes = [HVACMode.HEAT]
         if self._off:
@@ -117,20 +95,32 @@ class EbusdZoneClimate(CoordinatorEntity[EbusdCoordinator], ClimateEntity):
 
     @property
     def target_temperature(self) -> float | None:
-        try:
-            return float(self._val(self._day))
-        except (TypeError, ValueError):
-            return None
+        for desc in (self._spec.setpoint, self._day):
+            try:
+                return float(self._val(desc))
+            except (TypeError, ValueError):
+                continue
+        return None
 
     @property
     def hvac_mode(self) -> HVACMode:
         value = self._val(self._op)
-        low = str(value).lower() if value is not None else ""
-        if low == "off":
+        if value is not None and value == self._off:
             return HVACMode.OFF
-        if low == "auto":
+        if value is not None and value == self._auto:
             return HVACMode.AUTO
         return HVACMode.HEAT
+
+    @property
+    def supported_features(self) -> ClimateEntityFeature:
+        features = self._attr_supported_features
+        if self._setpoint_idle():
+            features &= ~ClimateEntityFeature.TARGET_TEMPERATURE
+        return features
+
+    def _setpoint_idle(self) -> bool:
+        """Automatikbetrieb, Sollwert gilt nur manuell: ein neuer bliebe wirkungslos."""
+        return self._spec.target_manual_only and self.hvac_mode == HVACMode.AUTO
 
     @property
     def preset_mode(self) -> str | None:
@@ -141,6 +131,10 @@ class EbusdZoneClimate(CoordinatorEntity[EbusdCoordinator], ClimateEntity):
         temp = kwargs.get("temperature")
         if temp is None:
             return
+        if self._setpoint_idle():
+            raise ServiceValidationError(
+                f"Heizkreis {self._spec.zone}: der Sollwert gilt nur im manuellen Betrieb, "
+                "das Zeitprogramm hat eigene Sollwerte")
         out: object = int(temp) if float(temp).is_integer() else temp
         await self._write(self._day, out)
 
