@@ -355,16 +355,6 @@ def test_passive_keys():
 _HWC_MODES = {"0": "disabled", "1": "on", "2": "off", "3": "auto"}
 
 
-def _geotherm_fields():
-    return [
-        _msg_fd("OperatingMode", circuit="hwc", values=_HWC_MODES, writable=True),
-        _msg_fd("StorageTempDesiredStart", circuit="hwc", numeric=True, writable=True),
-        _msg_fd("StorageTempDesiredStop", circuit="hwc", numeric=True, writable=True),
-        _msg_fd("HwcTemp", circuit="ehp", field="temp", numeric=True),
-        _msg_fd("HwcTemp", circuit="ehp", field="sensor", values={"0": "ok"}),
-    ]
-
-
 def test_water_heater_sensocomfort():
     fields = [
         _msg_fd("HwcTempDesired", circuit="ctlv3", numeric=True, writable=True),
@@ -393,28 +383,179 @@ def test_water_heater_needs_writable_controller_setpoint():
     assert model.water_heater_specs(fields) == []
 
 
-def test_water_heater_geotherm_reads_cylinder_on_heat_pump():
-    (spec,) = model.water_heater_specs(_geotherm_fields())
-    assert spec.circuit == "hwc" and not spec.target_settable
-    assert spec.target.message == "StorageTempDesiredStart"
-    assert spec.opmode.message == "OperatingMode"
-    assert (spec.current.circuit, spec.current.field) == ("ehp", "temp")
+def _mode_msg(name, fields, *, write=False, passive=False):
+    """ebusd message as in `/data?def&write&verbose`; fields: (name, type, value, values)."""
+    msg = {
+        "name": name, "write": write, "passive": passive, "zz": 37,
+        "fielddefs": [
+            {"name": n, "type": t, **({"unit": "°C"} if t == "D2C" else {}),
+             **({"values": vals} if vals else {})}
+            for n, t, _, vals in fields
+        ],
+    }
+    if not write:
+        msg["fields"] = {n: {"name": n, "value": v} for n, _, v, _ in fields}
+    return msg
 
 
-def test_water_heater_geotherm_without_heat_pump_or_mode():
-    fields = [f for f in _geotherm_fields() if f.circuit == "hwc"]
+_MC_MODES = {**_HWC_MODES, "4": "eco", "5": "low"}
+_MC_TYPES = {"0": "inactive", "1": "mixer", "2": "fixed", "3": "hwc", "6": "circulation"}
+
+
+def _dhw_circuit(mctype="hwc", cylinder=58.12):
+    """Hot water circuit of the Mode/Status family (values: geoTHERM, issue #2)."""
+    return {"messages": {
+        "Mode": _mode_msg("Mode", [
+            ("temp", "UCH", 45, None), ("hwcmode", "UCH", "auto", _HWC_MODES),
+            ("hwcmode_1", "UCH", "disabled", _HWC_MODES),
+            ("mctype", "UCH", mctype, _MC_TYPES), ("daynight", "UCH", "day", None)]),
+        "Status": _mode_msg("Status", [
+            ("temp", "UCH", 0, None), ("onoff", "UCH", "off", {"0": "off", "1": "on"}),
+            ("temp_1", "D2C", cylinder, None), ("temp_2", "UCH", 45, None)]),
+        "SetTempDesired-w": _mode_msg(
+            "SetTempDesired", [("value", "UCH", None, None)], write=True),
+        "SetMode-w": _mode_msg("SetMode", [("value", "UCH", None, _HWC_MODES)], write=True),
+    }}
+
+
+def _mixer_circuit(mctype="mixer"):
+    return {"messages": {
+        "Mode": _mode_msg("Mode", [
+            ("tempdesired", "UCH", 23, None), ("mcmode", "UCH", "on", _MC_MODES),
+            ("mctype", "UCH", mctype, _MC_TYPES), ("daynight", "UCH", "day", None)]),
+        "Status": _mode_msg("Status", [
+            ("flowtempdesired", "UCH", 31, None), ("flowtemp", "D2C", 28.62, None),
+            ("tempdesired", "UCH", 23, None)]),
+        "SetTempDesired-w": _mode_msg(
+            "SetTempDesired", [("value", "UCH", None, None)], write=True),
+        "SetMode-w": _mode_msg("SetMode", [("value", "UCH", None, _MC_MODES)], write=True),
+    }}
+
+
+def _specs(data, build):
+    return build(model.parse_definitions(data)), model.parse_values(data)
+
+
+def test_water_heater_mode_family_reads_status_and_writes_set_messages():
+    (spec,), values = _specs({"hwc": _dhw_circuit()}, model.water_heater_specs)
+    assert (spec.target.message, spec.target.field) == ("Mode", "temp")
+    assert (spec.current.message, spec.current.field) == ("Status", "temp_1")
+    assert (spec.opmode.message, spec.opmode.field) == ("Mode", "hwcmode")
+    assert spec.target_settable and spec.target_write.message == "SetTempDesired"
+    assert spec.opmode_write.message == "SetMode" and spec.opmode_write.writable
+    assert (spec.step, spec.hidden) == (1, ("disabled",))
+    assert values[spec.current.key] == 58.12 and values[spec.target.key] == 45
+    assert values[spec.opmode.key] == "auto"
+    assert model.spec_active(spec, values) is True
+
+
+def test_water_heater_mode_family_not_for_circulation():
+    data = {"cc": _dhw_circuit(mctype="circulation", cylinder=None)}
+    (spec,), values = _specs(data, model.water_heater_specs)
+    assert model.spec_active(spec, values) is False
+
+
+def test_spec_active_unknown_until_kind_arrives():
+    (spec,), _ = _specs({"hwc": _dhw_circuit()}, model.water_heater_specs)
+    assert model.spec_active(spec, {}) is None
+    assert model.spec_active(spec, {spec.kind.key: None}) is None
+
+
+def test_spec_active_without_kind_is_always_active():
+    fields = [
+        _msg_fd("HwcTempDesired", circuit="ctlv3", numeric=True, writable=True),
+    ]
     (spec,) = model.water_heater_specs(fields)
-    assert spec.current is None
-    no_mode = [f for f in fields if f.message != "OperatingMode"]
-    assert model.water_heater_specs(no_mode) == []
+    assert spec.kind is None and model.spec_active(spec, {}) is True
 
 
-def test_water_heater_ignores_single_field_hwctemp_elsewhere():
-    # eloBlock-HwcTemp (ein Feld "value") ist kein Speicherfühler
-    fields = [f for f in _geotherm_fields() if f.circuit == "hwc"]
-    fields.append(_msg_fd("HwcTemp", circuit="elo", numeric=True))
-    (spec,) = model.water_heater_specs(fields)
-    assert spec.current is None
+def test_water_heater_mode_family_without_write_messages_is_display_only():
+    data = {"hwc": _dhw_circuit()}
+    for key in ("SetTempDesired-w", "SetMode-w"):
+        del data["hwc"]["messages"][key]
+    (spec,), _ = _specs(data, model.water_heater_specs)
+    assert not spec.target_settable
+    assert spec.target_write is None and spec.opmode_write is None
+
+
+def test_water_heater_mode_family_ignores_multi_field_or_passive_set_mode():
+    data = {"hwc": _dhw_circuit()}
+    msgs = data["hwc"]["messages"]
+    msgs["SetMode-w"] = _mode_msg("SetMode", [
+        ("a", "UCH", None, _HWC_MODES), ("b", "UCH", None, None)], write=True)
+    (spec,), _ = _specs(data, model.water_heater_specs)
+    assert spec.opmode_write is None
+    msgs["SetMode-w"] = _mode_msg(
+        "SetMode", [("value", "UCH", None, _HWC_MODES)], write=True, passive=True)
+    (spec,), _ = _specs(data, model.water_heater_specs)
+    assert spec.opmode_write is None
+
+
+def test_water_heater_mode_family_needs_unique_field_names():
+    # older definitions repeat "temp"; the cylinder sensor cannot be identified
+    data = {"hwc": _dhw_circuit()}
+    data["hwc"]["messages"]["Status"] = _mode_msg("Status", [
+        ("temp", "UCH", 0, None), ("onoff", "UCH", "off", None),
+        ("temp", "D2C", 58.12, None), ("temp", "UCH", 45, None)])
+    assert _specs(data, model.water_heater_specs)[0] == []
+
+
+def test_water_heater_controller_set_wins_over_mode_family():
+    data = {"x": _dhw_circuit()}
+    data["x"]["messages"]["HwcTempDesired"] = _mode_msg(
+        "HwcTempDesired", [("value", "UCH", 50, None)])
+    data["x"]["messages"]["HwcTempDesired-w"] = _mode_msg(
+        "HwcTempDesired", [("value", "UCH", None, None)], write=True)
+    (spec,), _ = _specs(data, model.water_heater_specs)
+    assert spec.target.message == "HwcTempDesired" and spec.kind is None
+
+
+def test_no_water_heater_for_mixer_circuit_and_no_thermostat_for_dhw():
+    data = {"hwc": _dhw_circuit(), "mc": _mixer_circuit()}
+    assert [s.circuit for s in _specs(data, model.water_heater_specs)[0]] == ["hwc"]
+    assert [s.circuit for s in _specs(data, model.climate_specs)[0]] == ["mc"]
+
+
+def test_climate_mode_family_mixer_circuit():
+    (spec,), values = _specs({"mc": _mixer_circuit()}, model.climate_specs)
+    assert (spec.target.message, spec.target.field) == ("Mode", "tempdesired")
+    assert spec.target_write.message == "SetTempDesired"
+    assert (spec.opmode.field, spec.opmode_write.message) == ("mcmode", "SetMode")
+    assert (spec.off, spec.auto, spec.heat) == ("off", "auto", "on")
+    assert spec.current is None and spec.setpoint is None
+    assert (spec.step, spec.hidden, spec.label) == (1, ("disabled",), "Heizkreis")
+    assert values[spec.target.key] == 23 and values[spec.opmode.key] == "on"
+    assert model.spec_active(spec, values) is True
+
+
+def test_climate_mode_family_fixed_value_circuit_is_inactive():
+    (spec,), values = _specs({"mc": _mixer_circuit(mctype="fixed")}, model.climate_specs)
+    assert model.spec_active(spec, values) is False
+
+
+def test_climate_mode_family_needs_writable_setpoint():
+    data = {"mc": _mixer_circuit()}
+    del data["mc"]["messages"]["SetTempDesired-w"]
+    assert _specs(data, model.climate_specs)[0] == []
+
+
+def test_climate_mode_family_without_set_mode_has_no_mode_roles():
+    data = {"mc": _mixer_circuit()}
+    del data["mc"]["messages"]["SetMode-w"]
+    (spec,), _ = _specs(data, model.climate_specs)
+    assert spec.opmode_write is None
+    assert (spec.off, spec.auto, spec.heat) == (None, None, None)
+
+
+def test_climate_zone_registers_win_over_mode_family():
+    data = {"x": _mixer_circuit()}
+    values = {"0": "off", "1": "auto", "2": "day"}
+    for name, vals in (("Z1DayTemp", None), ("Z1OpMode", values)):
+        data["x"]["messages"][name] = _mode_msg(name, [("value", "UCH", 20, vals)])
+        data["x"]["messages"][name + "-w"] = _mode_msg(
+            name, [("value", "UCH", None, vals)], write=True)
+    (spec,), _ = _specs(data, model.climate_specs)
+    assert spec.target.message == "Z1DayTemp" and spec.kind is None
 
 
 def _zone_fields(circuit, target, opmode, values, *, extra=()):

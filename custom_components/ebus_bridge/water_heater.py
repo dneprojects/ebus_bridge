@@ -1,8 +1,9 @@
 """Water-heater-Plattform: Warmwasser (Hwc) als echte HA-water_heater-Entity.
 
 Kuratierter Vaillant-Overlay: erkennt die WW-Register der Regler (sensoCOMFORT,
-VRC 700/470/430 …) und des geoTHERM-WW-Kreises (`model.water_heater_specs`) und
-bildet daraus ein water_heater ab. Fehlen sie (Nicht-Vaillant), entsteht keins.
+VRC 700/470/430 …) und die Warmwasserkreise der Mode/Status-Familie (geoTHERM,
+zeoTHERM, auroMATIC, calorMATIC 630 …, `model.water_heater_specs`) und bildet
+daraus ein water_heater ab. Fehlen sie (Nicht-Vaillant), entsteht keins.
 Die rohen Einzel-Entitäten bleiben zusätzlich bestehen.
 """
 from __future__ import annotations
@@ -23,7 +24,7 @@ from homeassistant.helpers.update_coordinator import CoordinatorEntity
 from .client import EbusdError
 from .const import DOMAIN
 from .coordinator import EbusdCoordinator
-from .entity import build_device_info
+from .entity import add_specs_when_active, build_device_info
 from .model import FieldDesc, WaterHeaterSpec, water_heater_specs
 
 
@@ -31,11 +32,9 @@ async def async_setup_entry(
     hass: HomeAssistant, entry: ConfigEntry, async_add_entities: AddEntitiesCallback
 ) -> None:
     coordinator: EbusdCoordinator = hass.data[DOMAIN][entry.entry_id]
-    entities = [
-        EbusdWaterHeater(coordinator, spec)
-        for spec in water_heater_specs(coordinator.fields)
-    ]
-    async_add_entities(entities)
+    entry.async_on_unload(add_specs_when_active(
+        coordinator, async_add_entities, water_heater_specs(coordinator.fields),
+        lambda spec: EbusdWaterHeater(coordinator, spec)))
 
 
 class EbusdWaterHeater(CoordinatorEntity[EbusdCoordinator], WaterHeaterEntity):
@@ -51,16 +50,21 @@ class EbusdWaterHeater(CoordinatorEntity[EbusdCoordinator], WaterHeaterEntity):
         self._target = spec.target
         self._current = spec.current
         self._opmode = spec.opmode
+        self._target_w = spec.target_write or spec.target
+        self._opmode_w = spec.opmode_write or spec.opmode
         self._attr_unique_id = f"{DOMAIN}_{spec.circuit}_water_heater".lower()
         self._attr_device_info = build_device_info(coordinator, spec.circuit)
         feature = WaterHeaterEntityFeature(0)
         if spec.target_settable:
             feature |= WaterHeaterEntityFeature.TARGET_TEMPERATURE
-            if spec.target.step is not None:
-                self._attr_target_temperature_step = spec.target.step
-        if spec.opmode and spec.opmode.values:
-            self._attr_operation_list = list(dict.fromkeys(spec.opmode.values.values()))
-            if spec.opmode.writable:
+            step = spec.step if spec.step is not None else spec.target.step
+            if step is not None:
+                self._attr_target_temperature_step = step
+        labels = (self._opmode_w.values or {}).values() if self._opmode_w else ()
+        if labels:
+            self._attr_operation_list = [
+                v for v in dict.fromkeys(labels) if v not in spec.hidden]
+            if self._opmode_w.writable:
                 feature |= WaterHeaterEntityFeature.OPERATION_MODE
         self._attr_supported_features = feature
 
@@ -86,7 +90,8 @@ class EbusdWaterHeater(CoordinatorEntity[EbusdCoordinator], WaterHeaterEntity):
         if not self._opmode:
             return None
         value = self._val(self._opmode)
-        if value in (self._attr_operation_list or []):
+        labels = (self._opmode.values or {}).values()
+        if value in (self._attr_operation_list or []) or value in labels:
             return value
         return (self._opmode.values or {}).get(str(value))
 
@@ -95,19 +100,19 @@ class EbusdWaterHeater(CoordinatorEntity[EbusdCoordinator], WaterHeaterEntity):
         if temp is None or not self.supported_features & WaterHeaterEntityFeature.TARGET_TEMPERATURE:
             return
         out: object = int(temp) if float(temp).is_integer() else temp
-        await self._write(self._target, out)
+        await self._write(self._target_w, self._target, out)
 
     async def async_set_operation_mode(self, operation_mode: str) -> None:
-        if self._opmode and self._opmode.writable:
-            await self._write(self._opmode, operation_mode)
+        if self._opmode_w and self._opmode_w.writable and self._opmode:
+            await self._write(self._opmode_w, self._opmode, operation_mode)
 
-    async def _write(self, desc: FieldDesc, value: object) -> None:
+    async def _write(self, desc: FieldDesc, shown: FieldDesc, value: object) -> None:
         try:
             await self.coordinator.client.write(desc.circuit, desc.message, value)
         except EbusdError as err:
             raise HomeAssistantError(f"WW-Write fehlgeschlagen: {err}") from err
         try:
-            await self.coordinator.client.read(desc.circuit, desc.message)
+            await self.coordinator.client.read(shown.circuit, shown.message)
         except EbusdError:
             pass
         await self.coordinator.async_request_refresh()

@@ -261,23 +261,74 @@ class WaterHeaterSpec(NamedTuple):
     current: FieldDesc | None
     opmode: FieldDesc | None
     target_settable: bool
+    # set when reading and writing use different messages (Mode / SetMode)
+    target_write: FieldDesc | None = None
+    opmode_write: FieldDesc | None = None
+    # the tile only exists while this field reports `kind_value`
+    kind: FieldDesc | None = None
+    kind_value: str | None = None
+    step: float | None = None
+    hidden: tuple[str, ...] = ()  # mode labels that are shown but not offered
 
 
-# Vaillant-WW-Registersätze: (Sollwert, Ist-Kandidaten, Betriebsart-Kandidaten,
-# Sollwert über das water_heater stellbar)
-_HWC_SETS: tuple[tuple[str, tuple[str, ...], tuple[str, ...], bool], ...] = (
+# Vaillant-WW-Registersätze: (Sollwert, Ist-Kandidaten, Betriebsart-Kandidaten)
+_HWC_SETS: tuple[tuple[str, tuple[str, ...], tuple[str, ...]], ...] = (
     # sensoCOMFORT / VRC 700 (b524) und VRC 470/450/430/392 (b509)
-    ("HwcTempDesired", ("HwcStorageTemp", "DisplayedHwcStorageTemp"), ("HwcOpMode", "HwcOPMode"), True),
-    # geoTHERM-WW-Kreis: Einschalttemperatur = gemeldeter Sollwert; Schreiben braucht
-    # Installateur-Ebene und muss unter der Stopp-Temperatur bleiben -> nur Anzeige
-    ("StorageTempDesiredStart", (), ("OperatingMode",), False),
+    ("HwcTempDesired", ("HwcStorageTemp", "DisplayedHwcStorageTemp"), ("HwcOpMode", "HwcOPMode")),
 )
-# geoTHERM: Speicherfühler hängt an der Wärmepumpe (Nachricht mit temp+sensor)
-_REMOTE_CURRENT = "HwcTemp"
+
+# Circuits of the B504/B505 family (ebusd hwcmode.inc / mcmode.inc: geoTHERM,
+# zeoTHERM, auroMATIC, calorMATIC 630, VR 60 ...): values come from `Mode` and
+# `Status`, writes go to single-field `Set...` messages. What a circuit is (hot
+# water, circulation, mixer ...) is a run-time value, `Mode.mctype`.
+_MODE_MSG, _STATUS_MSG = "Mode", "Status"
+_SET_TEMP_MSG, _SET_MODE_MSG = "SetTempDesired", "SetMode"
+_KIND_FIELD = "mctype"
+_MODE_HIDDEN = ("disabled",)  # set by the device configuration, not a user choice
+
+
+def _by_field(fields: list[FieldDesc]) -> dict[tuple[str, str, str], FieldDesc]:
+    return {d.key: d for d in fields if not d.passive}
+
+
+def _single_write(fields: list[FieldDesc], circuit: str, message: str) -> FieldDesc | None:
+    descs = [d for d in fields if (d.circuit, d.message) == (circuit, message)]
+    if len(descs) == 1 and descs[0].writable and not descs[0].passive:
+        return descs[0]
+    return None
+
+
+def spec_active(spec: Any, values: dict[tuple[str, str, str], Any]) -> bool | None:
+    """Whether the circuit is of the kind the spec is for; None while unknown."""
+    kind = getattr(spec, "kind", None)
+    if kind is None:
+        return True
+    value = values.get(kind.key)
+    return None if value is None else value == spec.kind_value
 
 
 def _pick(descs: list[FieldDesc]) -> FieldDesc:
     return next((d for d in descs if d.field == "temp"), descs[0])
+
+
+def _mode_water_heater(fields: list[FieldDesc], circuit: str) -> WaterHeaterSpec | None:
+    by_field = _by_field(fields)
+    target = by_field.get((circuit, _MODE_MSG, "temp"))
+    opmode = by_field.get((circuit, _MODE_MSG, "hwcmode"))
+    kind = by_field.get((circuit, _MODE_MSG, _KIND_FIELD))
+    # `temp_1` only exists with unique field names; with duplicate names ebusd
+    # numbers the fields and they cannot be told apart
+    current = by_field.get((circuit, _STATUS_MSG, "temp_1"))
+    if not (target and opmode and kind and current):
+        return None
+    set_temp = _single_write(fields, circuit, _SET_TEMP_MSG)
+    set_mode = _single_write(fields, circuit, _SET_MODE_MSG)
+    if set_mode is not None and not set_mode.values:
+        set_mode = None
+    return WaterHeaterSpec(
+        circuit, target, current, opmode, set_temp is not None,
+        target_write=set_temp, opmode_write=set_mode,
+        kind=kind, kind_value="hwc", step=1, hidden=_MODE_HIDDEN)
 
 
 def water_heater_specs(fields: list[FieldDesc]) -> list[WaterHeaterSpec]:
@@ -294,27 +345,19 @@ def water_heater_specs(fields: list[FieldDesc]) -> list[WaterHeaterSpec]:
                 return _pick(descs)
         return None
 
-    remote = [
-        _pick(descs) for (circuit, name), descs in by_msg.items()
-        if name == _REMOTE_CURRENT and any(d.field == "temp" for d in descs)
-    ]
     out: list[WaterHeaterSpec] = []
     for circuit in sorted({c for c, _ in by_msg}):
-        for target_name, currents, modes, settable in _HWC_SETS:
+        for target_name, currents, modes in _HWC_SETS:
             target = find(circuit, (target_name,))
-            if target is None:
-                continue
-            opmode = find(circuit, modes)
-            if settable and not target.writable:
+            if target is None or not target.writable:
                 continue  # ohne schreibbaren Sollwert kein sinnvolles water_heater
-            if not settable and opmode is None:
-                continue  # Sollwert allein ist zu unspezifisch
-            current = find(circuit, currents)
-            if current is None and not settable:
-                others = [d for d in remote if d.circuit != circuit]
-                current = others[0] if len(others) == 1 else None
-            out.append(WaterHeaterSpec(circuit, target, current, opmode, settable))
+            out.append(WaterHeaterSpec(
+                circuit, target, find(circuit, currents), find(circuit, modes), True))
             break
+        else:
+            spec = _mode_water_heater(fields, circuit)
+            if spec is not None:
+                out.append(spec)
     return out
 
 
@@ -329,6 +372,15 @@ class ClimateSpec(NamedTuple):
     auto: str | None
     heat: str | None
     target_manual_only: bool  # Sollwert gilt nur im manuellen Heizbetrieb
+    # set when reading and writing use different messages (Mode / SetMode)
+    target_write: FieldDesc | None = None
+    opmode_write: FieldDesc | None = None
+    # the thermostat only exists while this field reports `kind_value`
+    kind: FieldDesc | None = None
+    kind_value: str | None = None
+    step: float = 0.5
+    hidden: tuple[str, ...] = ()  # mode labels that are shown but not offered
+    label: str | None = None  # entity name; default "Heizkreis <zone>"
 
 
 # Vaillant-Zonen-Registersätze: (Sollwert, Ist, Betriebsart, wirksamer Sollwert,
@@ -381,7 +433,31 @@ def climate_specs(fields: list[FieldDesc]) -> list[ClimateSpec]:
             out.append(ClimateSpec(
                 circuit, n, target, by_msg.get((circuit, current_t.format(n=n))), op,
                 setpoint, off, auto, heat, manual_only))
+    zoned = {circuit for circuit, _ in taken}
+    for circuit in sorted({d.circuit for d in fields} - zoned):
+        spec = _mode_climate(fields, circuit)
+        if spec is not None:
+            out.append(spec)
     return out
+
+
+def _mode_climate(fields: list[FieldDesc], circuit: str) -> ClimateSpec | None:
+    """Mixer circuit of the B504/B505 family: room setpoint and mode, no room sensor."""
+    by_field = _by_field(fields)
+    target = by_field.get((circuit, _MODE_MSG, "tempdesired"))
+    opmode = by_field.get((circuit, _MODE_MSG, "mcmode"))
+    kind = by_field.get((circuit, _MODE_MSG, _KIND_FIELD))
+    set_temp = _single_write(fields, circuit, _SET_TEMP_MSG)
+    if not (target and opmode and kind and set_temp):
+        return None  # no thermostat without a writable setpoint
+    set_mode = _single_write(fields, circuit, _SET_MODE_MSG)
+    labels = set((set_mode.values or {}).values()) if set_mode else set()
+    off, auto, heat = (r if r in labels else None for r in ("off", "auto", "on"))
+    return ClimateSpec(
+        circuit, 1, target, None, opmode, None, off, auto, heat, False,
+        target_write=set_temp, opmode_write=set_mode if labels else None,
+        # a "fixed" circuit takes a flow temperature here, not a room setpoint
+        kind=kind, kind_value="mixer", step=1, hidden=_MODE_HIDDEN, label="Heizkreis")
 
 
 def _extract_ident(fields: dict) -> dict[str, str]:

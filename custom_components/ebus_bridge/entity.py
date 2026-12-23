@@ -13,7 +13,7 @@ from homeassistant.helpers.update_coordinator import CoordinatorEntity
 
 from .const import DOMAIN
 from .coordinator import EbusdCoordinator
-from .model import FieldDesc
+from .model import FieldDesc, spec_active
 
 # Produktnamen für bekannte Vaillant-Scan-IDs. Bewusst OHNE die WP-Modelle
 # (HMU00/V32): dort ist das gescannte Modell der Koppler bzw. wenig sprechend,
@@ -143,6 +143,38 @@ def add_fields_dynamically(
                 continue
             known.add(desc.key)
             new.append(build(desc))
+        if new:
+            async_add_entities(new)
+
+    _sync()
+    return coordinator.async_add_listener(_sync)
+
+
+def add_specs_when_active(
+    coordinator: EbusdCoordinator,
+    async_add_entities: AddEntitiesCallback,
+    specs: list[Any],
+    build: Callable[[Any], Any],
+) -> Callable[[], None]:
+    """Create one entity per spec once its circuit reports the matching kind.
+
+    The kind is a run-time value that may still be missing right after a
+    restart. A circuit of another kind never gets an entity.
+
+    Returns the unsubscribe function of the coordinator listener.
+    """
+    pending = list(specs)
+
+    @callback
+    def _sync() -> None:
+        new = []
+        for spec in list(pending):
+            active = spec_active(spec, coordinator.data)
+            if active is None:
+                continue
+            pending.remove(spec)
+            if active:
+                new.append(build(spec))
         if new:
             async_add_entities(new)
 
