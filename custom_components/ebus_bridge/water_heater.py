@@ -50,16 +50,14 @@ class EbusdWaterHeater(CoordinatorEntity[EbusdCoordinator], WaterHeaterEntity):
         self._target = spec.target
         self._current = spec.current
         self._opmode = spec.opmode
-        self._target_w = spec.target_write or spec.target
         self._opmode_w = spec.opmode_write or spec.opmode
         self._attr_unique_id = f"{DOMAIN}_{spec.circuit}_water_heater".lower()
         self._attr_device_info = build_device_info(coordinator, spec.circuit)
         feature = WaterHeaterEntityFeature(0)
         if spec.target_settable:
             feature |= WaterHeaterEntityFeature.TARGET_TEMPERATURE
-            step = spec.step if spec.step is not None else spec.target.step
-            if step is not None:
-                self._attr_target_temperature_step = step
+            if spec.target.step is not None:
+                self._attr_target_temperature_step = spec.target.step
         labels = (self._opmode_w.values or {}).values() if self._opmode_w else ()
         if labels:
             self._attr_operation_list = [
@@ -100,7 +98,7 @@ class EbusdWaterHeater(CoordinatorEntity[EbusdCoordinator], WaterHeaterEntity):
         if temp is None or not self.supported_features & WaterHeaterEntityFeature.TARGET_TEMPERATURE:
             return
         out: object = int(temp) if float(temp).is_integer() else temp
-        await self._write(self._target_w, self._target, out)
+        await self._write(self._target, self._target, out)
 
     async def async_set_operation_mode(self, operation_mode: str) -> None:
         if self._opmode_w and self._opmode_w.writable and self._opmode:

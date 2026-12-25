@@ -38,7 +38,7 @@ definitions); this integration is the HA layer on top.
   when those registers exist. VRC 470/450/430/392 controllers are covered too (mode on
   the VRC 470 shown only). Hot water circuits that report through `Mode`/`Status`
   (geoTHERM, zeoTHERM, auroMATIC, calorMATIC 630 …) get one as well: cylinder
-  temperature and setpoint from those messages, changes through `SetTempDesired`/`SetMode`.
+  temperature and setpoint (shown only) from those messages, mode changes through `SetMode`.
 - **climate** – one thermostat per active heating zone (curated Vaillant overlay:
   current `Z<n>RoomTemp`, target = comfort `Z<n>DayTemp`, `Z<n>OpMode` → hvac/preset
   off/auto/day/night). VRC 470/450/370 and VRC 430/392 get one for their heating
@@ -135,7 +135,7 @@ die eigentliche eBUS-Dekodierung; diese Integration ist die HA-Schicht darüber.
   nur, wenn diese Register existieren. Auch für VRC 470/450/430/392 (Modus am VRC 470 nur
   Anzeige). Warmwasserkreise, die über `Mode`/`Status` melden (geoTHERM, zeoTHERM,
   auroMATIC, calorMATIC 630 …), bekommen ebenfalls eine: Speichertemperatur und Sollwert
-  aus diesen Meldungen, Änderungen über `SetTempDesired`/`SetMode`.
+  (nur Anzeige) aus diesen Meldungen, die Betriebsart wird über `SetMode` geändert.
 - **climate** – ein Thermostat je aktiver Heizzone (kuratierter Vaillant-Overlay:
   Ist `Z<n>RoomTemp`, Soll = Komfort `Z<n>DayTemp`, `Z<n>OpMode` → hvac/preset
   off/auto/day/night). VRC 470/450/370 und VRC 430/392 bekommen eins für ihren

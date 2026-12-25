@@ -436,14 +436,15 @@ def _specs(data, build):
     return build(model.parse_definitions(data)), model.parse_values(data)
 
 
-def test_water_heater_mode_family_reads_status_and_writes_set_messages():
+def test_water_heater_mode_family_reads_status_and_writes_set_mode():
     (spec,), values = _specs({"hwc": _dhw_circuit()}, model.water_heater_specs)
     assert (spec.target.message, spec.target.field) == ("Mode", "temp")
     assert (spec.current.message, spec.current.field) == ("Status", "temp_1")
     assert (spec.opmode.message, spec.opmode.field) == ("Mode", "hwcmode")
-    assert spec.target_settable and spec.target_write.message == "SetTempDesired"
+    # a geoTHERM acknowledges SetTempDesired but keeps the old setpoint
+    assert not spec.target_settable
     assert spec.opmode_write.message == "SetMode" and spec.opmode_write.writable
-    assert (spec.step, spec.hidden) == (1, ("disabled",))
+    assert spec.hidden == ("disabled",)
     assert values[spec.current.key] == 58.12 and values[spec.target.key] == 45
     assert values[spec.opmode.key] == "auto"
     assert model.spec_active(spec, values) is True
@@ -469,13 +470,11 @@ def test_spec_active_without_kind_is_always_active():
     assert spec.kind is None and model.spec_active(spec, {}) is True
 
 
-def test_water_heater_mode_family_without_write_messages_is_display_only():
+def test_water_heater_mode_family_without_set_mode_is_display_only():
     data = {"hwc": _dhw_circuit()}
-    for key in ("SetTempDesired-w", "SetMode-w"):
-        del data["hwc"]["messages"][key]
+    del data["hwc"]["messages"]["SetMode-w"]
     (spec,), _ = _specs(data, model.water_heater_specs)
-    assert not spec.target_settable
-    assert spec.target_write is None and spec.opmode_write is None
+    assert not spec.target_settable and spec.opmode_write is None
 
 
 def test_water_heater_mode_family_ignores_multi_field_or_passive_set_mode():

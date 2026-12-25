@@ -262,12 +262,10 @@ class WaterHeaterSpec(NamedTuple):
     opmode: FieldDesc | None
     target_settable: bool
     # set when reading and writing use different messages (Mode / SetMode)
-    target_write: FieldDesc | None = None
     opmode_write: FieldDesc | None = None
     # the tile only exists while this field reports `kind_value`
     kind: FieldDesc | None = None
     kind_value: str | None = None
-    step: float | None = None
     hidden: tuple[str, ...] = ()  # mode labels that are shown but not offered
 
 
@@ -321,14 +319,14 @@ def _mode_water_heater(fields: list[FieldDesc], circuit: str) -> WaterHeaterSpec
     current = by_field.get((circuit, _STATUS_MSG, "temp_1"))
     if not (target and opmode and kind and current):
         return None
-    set_temp = _single_write(fields, circuit, _SET_TEMP_MSG)
     set_mode = _single_write(fields, circuit, _SET_MODE_MSG)
     if set_mode is not None and not set_mode.values:
         set_mode = None
+    # setpoint shown only: a geoTHERM acknowledges `SetTempDesired` on the hot
+    # water circuit but keeps the old value (issue #2)
     return WaterHeaterSpec(
-        circuit, target, current, opmode, set_temp is not None,
-        target_write=set_temp, opmode_write=set_mode,
-        kind=kind, kind_value="hwc", step=1, hidden=_MODE_HIDDEN)
+        circuit, target, current, opmode, False, opmode_write=set_mode,
+        kind=kind, kind_value="hwc", hidden=_MODE_HIDDEN)
 
 
 def water_heater_specs(fields: list[FieldDesc]) -> list[WaterHeaterSpec]:

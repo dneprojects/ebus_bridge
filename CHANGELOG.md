@@ -1,7 +1,7 @@
 # Changelog
 
 ## 1.6.15
-- Hot water tile for all circuits that report through `Mode`/`Status` (geoTHERM, zeoTHERM, auroMATIC, calorMATIC 630 …): shows the cylinder temperature, setpoint and mode can be changed (#2).
+- Hot water tile for all circuits that report through `Mode`/`Status` (geoTHERM, zeoTHERM, auroMATIC, calorMATIC 630 …): shows cylinder temperature and setpoint, the mode can be changed (#2).
 - Thermostat for mixer circuits of the same device family (room setpoint and mode, no room temperature).
 
 ## 1.6.14
